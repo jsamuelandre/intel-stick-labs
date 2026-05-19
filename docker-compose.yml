@@ -1,0 +1,163 @@
+# ============================================================
+#  HOMELAB STACK — Intel Compute Stick STK2m364CC
+#  OS      : Ubuntu Server 26.04 LTS
+#  Author  : Your Name
+#  Services: Pi-Hole, Vaultwarden, SearXNG, Uptime Kuma,
+#            Portainer, Watchtower, Kavita
+# ============================================================
+#
+#  PRE-REQUISITES (run these before docker compose up):
+#
+#  1. Install Docker:
+#     curl -fsSL https://get.docker.com | sh
+#     sudo usermod -aG docker $USER && newgrp docker
+#
+#  2. Fix port 53 conflict (Ubuntu uses systemd-resolved):
+#     sudo sed -i 's/#DNSStubListener=yes/DNSStubListener=no/' /etc/systemd/resolved.conf
+#     sudo systemctl restart systemd-resolved
+#
+#  3. Set a static IP on your stick (recommended: 192.168.1.10)
+#     Then point your router's Primary DNS to that IP.
+#
+#  4. Generate self-signed SSL cert for Vaultwarden:
+#     mkdir -p ~/homelab/vaultwarden/ssl
+#     openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+#       -keyout ~/homelab/vaultwarden/ssl/vaultwarden.key \
+#       -out ~/homelab/vaultwarden/ssl/vaultwarden.crt \
+#       -subj "/CN=vaultwarden"
+#
+#  5. Create the books folder:
+#     mkdir -p ~/homelab/kavita/books
+#
+#  6. Start the stack:
+#     cd ~/homelab && docker compose up -d
+#
+# ============================================================
+
+services:
+
+  # ── PI-HOLE ──────────────────────────────────────────────
+  # Network-wide ad blocker. Uses host networking so it can
+  # bind to port 53 (DNS) on the stick's IP directly.
+  # Web UI: http://YOUR-STICK-IP/admin
+  pihole:
+    image: pihole/pihole:latest
+    container_name: pihole
+    network_mode: host
+    environment:
+      TZ: "America/Chicago"
+      WEBPASSWORD: "changeme123"        # ← change this!
+      DNSMASQ_LISTENING: "all"
+    volumes:
+      - ./pihole/etc-pihole:/etc/pihole
+      - ./pihole/etc-dnsmasq.d:/etc/dnsmasq.d
+    restart: unless-stopped
+
+  # ── VAULTWARDEN ──────────────────────────────────────────
+  # Lightweight self-hosted password manager.
+  # Compatible with all official Bitwarden apps.
+  # Requires HTTPS — uses a self-signed SSL certificate.
+  #
+  # Web UI: https://YOUR-STICK-IP:8443
+  # Note: Your browser will warn about the self-signed cert.
+  #       Click Advanced → Proceed. Totally normal for LAN use.
+  # Bitwarden app: set server URL to https://YOUR-STICK-IP:8443
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    environment:
+      TZ: "America/Chicago"
+      WEBSOCKET_ENABLED: "true"
+      SIGNUPS_ALLOWED: "true"           # ← set to false after creating your account
+      ROCKET_TLS: '{certs="/ssl/vaultwarden.crt",key="/ssl/vaultwarden.key"}'
+    volumes:
+      - ./vaultwarden/data:/data
+      - ./vaultwarden/ssl:/ssl          # self-signed cert lives here
+    ports:
+      - "8443:443"                      # HTTPS — avoids conflict with Pi-Hole on 80/443
+      - "3012:3012"                     # websocket port
+    restart: unless-stopped
+
+  # ── SEARXNG ──────────────────────────────────────────────
+  # Privacy-respecting metasearch engine.
+  # Replaces Google — searches multiple engines anonymously.
+  # Web UI: http://YOUR-STICK-IP:8888
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8888/
+    volumes:
+      - ./searxng/config:/etc/searxng
+    ports:
+      - "8888:8080"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    restart: unless-stopped
+
+  # ── UPTIME KUMA ──────────────────────────────────────────
+  # Beautiful self-hosted monitoring dashboard.
+  # Monitors all your services and alerts you if they go down.
+  # Web UI: http://YOUR-STICK-IP:3001
+  uptime-kuma:
+    image: louislam/uptime-kuma:latest
+    container_name: uptime-kuma
+    volumes:
+      - ./uptime-kuma/data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "3001:3001"
+    restart: unless-stopped
+
+  # ── KAVITA ───────────────────────────────────────────────
+  # Self-hosted book, manga and comic server.
+  # Upload books via WinSCP to: ~/homelab/kavita/books/
+  # Inside Kavita UI, add a library pointing to: /books
+  # (the volume is mapped as /books inside the container)
+  # Web UI: http://YOUR-STICK-IP:5000
+  kavita:
+    image: lscr.io/linuxserver/kavita:latest
+    container_name: kavita
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/Chicago
+    volumes:
+      - ./kavita/config:/config
+      - ./kavita/books:/books           # ← scan /books in Kavita UI, not /data
+    ports:
+      - "5000:5000"
+    restart: unless-stopped
+
+  # ── PORTAINER ────────────────────────────────────────────
+  # Docker management UI — see all containers, logs, stats.
+  # Great for the video to show everything running at once!
+  # Web UI: http://YOUR-STICK-IP:9000
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./portainer/data:/data
+    ports:
+      - "9000:9000"
+    restart: unless-stopped
+
+  # ── WATCHTOWER ───────────────────────────────────────────
+  # Automatically keeps all your containers up to date.
+  # Runs silently in the background — no UI needed.
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: watchtower
+    environment:
+      - TZ=America/Chicago
+      - WATCHTOWER_CLEANUP=true         # removes old images after update
+      - WATCHTOWER_SCHEDULE=0 0 4 * * * # runs at 4am daily
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped

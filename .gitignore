@@ -1,0 +1,10 @@
+# Sensitive data — never commit these
+*.env
+.env
+vaultwarden/ssl/
+pihole/etc-pihole/
+*/data/
+
+# OS clutter
+.DS_Store
+Thumbs.db
